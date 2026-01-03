@@ -6,6 +6,7 @@ A minimalist, high-performance speech-to-text utility for the Omarchy Linux dist
 - **Ghost Utility**: Zero persistent UI. Opens only when needed.
 - **Instant Transcription**: Uses Groq (Whisper) for lightning-fast results.
 - **Hyprland Native**: Perfect integration with Hyprland window rules.
+- **History Log**: Never lose a thought. Automatically saves your transcriptions locally.
 - **Zero Config**: Self-managing floating window.
 
 ## Installation
@@ -66,6 +67,14 @@ bind = SUPER, V, exec, vibestt
 5. The window shows **⏳ PROCESSING...** then vanishes.
 6. Your text is now in the clipboard. Paste it with `Ctrl+V`.
 
+### View History
+VibeSTT automatically saves every transcription to `~/.local/share/vibestt/history.log`.
+To view your last 10 transcriptions via the terminal:
+
+```bash
+vibestt --history
+```
+
 ## Troubleshooting
 - **No Speech Detected**: Ensure your microphone is unmuted and selected correctly in setup.
 - **Error: API Key**: Check your `~/.config/vibestt/config.json` or run `vibestt --setup` again.
@@ -74,7 +83,6 @@ bind = SUPER, V, exec, vibestt
 We have big plans for VibeSTT! Here's what's coming next:
 
 - **Universal Linux Support**: Making VibeSTT work on any distro (GNOME, KDE, etc.), not just Hyprland.
-- **History & Logs**: Save your last 5-10 transcriptions so you never lose a thought.
 - **Multi-Provider Support**: Bring your own API key (OpenAI, Anthropic, or local Whisper).
 - **Translation Mode**: Speak in any language, get English text instantly.
 - **Offline Mode**: Optional local inference for maximum privacy when offline.

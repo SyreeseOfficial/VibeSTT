@@ -15,19 +15,13 @@ from pathlib import Path
 # from groq import Groq
 # import pyperclip
 
-try:
-    import sounddevice as sd
-    import numpy as np
-    from scipy.io.wavfile import write
-    from groq import Groq
-    import pyperclip
-except ImportError:
-    pass # Dependencies will be installed later
+
 
 CONFIG_DIR = Path.home() / ".config" / "vibestt"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 PID_FILE = Path("/tmp/vibestt.pid")
-WAV_FILE = Path("/tmp/vibestt.wav")
+HISTORY_FILE = Path.home() / ".local" / "share" / "vibestt" / "history.log"
+
 
 # State Flags
 STOP_RECORDING = threading.Event()
@@ -125,13 +119,43 @@ def record_audio(sample_rate, device_id):
         audio_buffer.append(indata.copy())
     
     try:
-        if 'sd' not in globals():
-             print("Error: sounddevice not installed.")
-             return None
-
+        import sounddevice as sd
+        import numpy as np
+        
         with sd.InputStream(samplerate=sample_rate, device=device_id, channels=1, callback=callback):
+            anim_chars = ["🔴  LISTENING.     ", "🔴  LISTENING..    ", "🔴  LISTENING...   "]
+            i = 0
+            import shutil
+            
             while not STOP_RECORDING.is_set():
-                time.sleep(0.1)
+                if i % 50 == 0: # Update animation every 500ms
+                    cols, rows = shutil.get_terminal_size()
+                    idx = (i // 50) % len(anim_chars)
+                    text = anim_chars[idx]
+                    
+                    # Vertical Alignment
+                    v_pad = (rows - 1) // 2
+                    
+                    # Horizontal Alignment (Manual calculation to avoid ANSI issues if we added them later, 
+                    # but here we color the WHOLE string so center() is tricky with the invisible bytes.
+                    # Best to center the raw text, then wrap in color?
+                    # Or just calculate padding manually.
+                    h_pad = max(0, (cols - len(text)) // 2)
+                    
+                    # Construct Frame
+                    # Move Home, Clear specific lines? No, '2J' clears everything.
+                    # To minimize flicker, maybe we shouldn't clear everything every 10ms? nothing changes most of the time.
+                    # We only update every 500ms.
+                    
+                    frame = f"\033[2J\033[H" + ("\n" * v_pad) + (" " * h_pad) + f"\033[1;31m{text}\033[0m"
+                    sys.stdout.write(frame)
+                    sys.stdout.flush()
+                
+                time.sleep(0.01)
+                i += 1
+    except ImportError:
+         print("Error: sounddevice or numpy not installed.")
+         return None
     except Exception as e:
         print(f"Recording Error: {e}")
         return None
@@ -142,22 +166,40 @@ def record_audio(sample_rate, device_id):
     return np.concatenate(audio_buffer, axis=0)
 
 def transcribe(audio_data, sample_rate, api_key):
-    """ Save WAV and Transcribe using Groq """
-    # Save to WAV
-    write(WAV_FILE, sample_rate, audio_data)
+    """ Transcribe using Groq with in-memory buffer """
+    import io
+    from scipy.io.wavfile import write
+    from groq import Groq
+    
+    # Convert to in-memory WAV
+    byte_io = io.BytesIO()
+    write(byte_io, sample_rate, audio_data)
+    byte_io.seek(0)
     
     client = Groq(api_key=api_key)
     
     try:
-        with open(WAV_FILE, "rb") as file:
-            transcription = client.audio.transcriptions.create(
-                file=(WAV_FILE.name, file.read()),
-                model="whisper-large-v3-turbo",
-                response_format="json",
-                language="en",
-                temperature=0.0
-            )
-        return transcription.text
+        transcription = client.audio.transcriptions.create(
+            file=("audio.wav", byte_io),
+            model="whisper-large-v3-turbo",
+            response_format="json",
+            language="en",
+            temperature=0.0
+        )
+        text = transcription.text
+        
+        # Save to History
+        if text and text.strip():
+            try:
+                from datetime import datetime
+                HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+                with open(HISTORY_FILE, 'a') as f:
+                    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    f.write(f"[{timestamp}] {text.strip()}\n")
+            except Exception as e:
+                print(f"Error saving history: {e}", file=sys.stderr)
+
+        return text
     except Exception as e:
         raise e
 
@@ -198,28 +240,64 @@ def run_ui():
         # State 1: Recording
         print("\033[2J\033[H") # Clear screen
         print("\033[?25l") # Hide cursor
-        print("\n" * 2) # Vertical padding
-        print("\033[1;31m   🔴  LISTENING...   \033[0m".center(40))
+        print("\n" * 1) # Vertical padding
         
         # Start recording (Blocking until signal)
+        # We need to run record_audio in a way that allows animation, 
+        # but record_audio is blocking. 
+        # Actually record_audio HAS the loop. We should push animation down there?
+        # No, record_audio returns audio_data.
+        
+        # Let's modify record_audio to handle the animation since it owns the loop.
+        # Wait, I cannot change the signature of record_audio easily without breaking other things? 
+        # No, it's local.
+        
         audio_data = record_audio(sample_rate, device_id)
         
         if STOP_RECORDING.is_set():
             # State 2: Processing
-            print("\033[2J\033[H")
-            print("\n" * 2)
-            print("\033[1;33m   ⏳  PROCESSING...   \033[0m".center(40))
             
-            if audio_data is None or len(audio_data) == 0:
-                 raise Exception("No Speech Detected")
+            # Processing Animation using Thread
+            stop_spinner = threading.Event()
+            def spin():
+                # Matching "Recording" pulse animation
+                anim_chars = ["⏳  PROCESSING.     ", "⏳  PROCESSING..    ", "⏳  PROCESSING...   "]
+                i = 0
+                import shutil
+                while not stop_spinner.is_set():
+                    cols, rows = shutil.get_terminal_size()
+                    
+                    idx = i % len(anim_chars)
+                    text = anim_chars[idx]
+                    
+                    v_pad = (rows - 1) // 2
+                    h_pad = max(0, (cols - len(text)) // 2)
+                    
+                    frame = f"\033[2J\033[H" + ("\n" * v_pad) + (" " * h_pad) + f"\033[1;33m{text}\033[0m"
+                    
+                    sys.stdout.write(frame)
+                    sys.stdout.flush()
+                    
+                    time.sleep(0.5)
+                    i = (i + 1)
             
-            text = transcribe(audio_data, sample_rate, api_key)
+            spinner_thread = threading.Thread(target=spin)
+            spinner_thread.start()
             
-            if text and len(text.strip()) > 0:
-                pyperclip.copy(text)
-                # Success! Window closes immediately.
-            else:
-                 raise Exception("No Speech Detected")
+            try:
+                if audio_data is None or len(audio_data) == 0:
+                     raise Exception("No Speech Detected")
+                
+                text = transcribe(audio_data, sample_rate, api_key)
+                
+                if text and len(text.strip()) > 0:
+                    import pyperclip
+                    pyperclip.copy(text)
+                else:
+                     raise Exception("No Speech Detected")
+            finally:
+                stop_spinner.set()
+                spinner_thread.join()
 
     except KeyboardInterrupt:
         pass
@@ -232,17 +310,32 @@ def run_ui():
         # Cleanup
         if PID_FILE.exists():
             PID_FILE.unlink()
-        if WAV_FILE.exists():
-            WAV_FILE.unlink()
+
         print("\033[?25h") # Show cursor
 
 def main():
     parser = argparse.ArgumentParser(description="VibeSTT: Omarchy Ghost Utility")
     parser.add_argument("--setup", action="store_true", help="Run setup wizard")
     parser.add_argument("--ui", action="store_true", help="Run in UI mode (Ghostty)")
+    parser.add_argument("--history", action="store_true", help="View transcription history")
     
     args = parser.parse_args()
     
+    if args.history:
+        if HISTORY_FILE.exists():
+            print(f"\033[1;36m=== VibeSTT History ({HISTORY_FILE}) ===\033[0m")
+            try:
+                # Read last 10 lines
+                with open(HISTORY_FILE, 'r') as f:
+                    lines = f.readlines()
+                    for line in lines[-10:]:
+                        print(line.strip())
+            except Exception as e:
+                print(f"Error reading history: {e}")
+        else:
+            print("No history found.")
+        return
+
     if args.setup:
         setup_wizard()
     elif args.ui:
@@ -263,7 +356,7 @@ def main():
             # Start Recording (Spawn UI)
             cmd = [
                 "hyprctl", "dispatch", "exec", 
-                "[float;center;size 300 100;noborder] ghostty --class=vibe_ui -e python3 " + str(Path(__file__).absolute()) + " --ui"
+                "[float;center;size 220 70;noborder] ghostty --class=vibe_ui -e python3 " + str(Path(__file__).absolute()) + " --ui"
             ]
             try:
                 subprocess.run(cmd, check=True)
