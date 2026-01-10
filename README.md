@@ -1,5 +1,9 @@
 # VibeSTT (Omarchy Edition)
 
+<p align="center">
+  <img src="assets/readme.gif" alt="VibeSTT Demo" width="800">
+</p>
+
 A minimalist, high-performance speech-to-text utility for the Omarchy Linux distribution (Hyprland + Ghostty).
 
 ## Features
